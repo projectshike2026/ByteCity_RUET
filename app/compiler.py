@@ -481,7 +481,7 @@ def _parse_leaf_clause(clause: str) -> dict[str, Any]:
             if "empty list" in rest.lower():
                 return {"fact": fact, "op": op, "value": []}
             return {"fact": fact, "op": op, "value": _parse_list_values(rest)}
-        # 4. neq / eq / comparisons
+        # 4. neq / comparisons / eq (match trailing comparison operator, not words inside window description)
         m_op = re.search(
             r"(?:is\s+not\s+equal\s+to|is\s+something\s+other\s+than)\s+(.*)$",
             s,
@@ -489,22 +489,21 @@ def _parse_leaf_clause(clause: str) -> dict[str, Any]:
         )
         if m_op:
             return {"fact": fact, "op": "neq", "value": _parse_value_token(m_op.group(1))}
-        m_gte = re.search(r"(?:is\s+at\s+least|at\s+least)\s+(-?\d+)|(-?\d+)\s+(?:taka|minutes?|mins?|days?)?\s*or\s+more", low)
+        m_gte = re.search(r"(?:(?:is\s+)?at\s+least\s+(-?\d+)|(-?\d+)\s+(?:taka|minutes?|mins?|days?)?\s*or\s+more)\s*$", low)
         if m_gte:
             return {"fact": fact, "op": "gte", "value": int(m_gte.group(1) or m_gte.group(2))}
-        m_lte = re.search(r"(?:is\s+no\s+more\s+than|no\s+more\s+than)\s+(-?\d+)|(-?\d+)\s+(?:taka|minutes?|mins?|days?)?\s*or\s+less", low)
+        m_lte = re.search(r"(?:(?:is\s+)?no\s+more\s+than\s+(-?\d+)|(-?\d+)\s+(?:taka|minutes?|mins?|days?)?\s*or\s+less)\s*$", low)
         if m_lte:
             return {"fact": fact, "op": "lte", "value": int(m_lte.group(1) or m_lte.group(2))}
-        m_gt = re.search(r"\bmore\s+than\s+(-?\d+)", low)
+        m_gt = re.search(r"\bmore\s+than\s+(-?\d+)(?:\s*(?:taka|minutes?|mins?|days?))?\s*$", low)
         if m_gt:
             return {"fact": fact, "op": "gt", "value": int(m_gt.group(1))}
-        m_lt = re.search(r"\bless\s+than\s+(-?\d+)", low)
+        m_lt = re.search(r"\bless\s+than\s+(-?\d+)(?:\s*(?:taka|minutes?|mins?|days?))?\s*$", low)
         if m_lt:
             return {"fact": fact, "op": "lt", "value": int(m_lt.group(1))}
-        m_eq = re.search(r"\bequals?\s+(.*)$|\bis\s+(.*)$", s, re.IGNORECASE)
+        m_eq = re.search(r"^.*(?:\bequals?|\bis)\s+(.*)$", s, re.IGNORECASE)
         if m_eq:
-            raw_v = m_eq.group(1) or m_eq.group(2)
-            return {"fact": fact, "op": "eq", "value": _parse_value_token(raw_v)}
+            return {"fact": fact, "op": "eq", "value": _parse_value_token(m_eq.group(1))}
 
     raise CompilationError(f"Deterministic parser could not parse clause: {s}")
 
@@ -516,7 +515,85 @@ def _parse_list_values(raw: str) -> list[Any]:
 
 def _resolve_fact_phrase(clause: str) -> str | None:
     low = clause.lower()
+    # Dynamic windowed feature phrases (most specific first)
+    m_win = re.search(r"\bin\s+the\s+(\d+)\s+minutes\b", low)
+    win = int(m_win.group(1)) if m_win else None
+    if win is not None:
+        if "small card" in low and win == 10:
+            return "f.small_card_10m"
+        if ("largest" in low or "max" in low) and "card" in low:
+            if win == 120 and "including this" in low:
+                return "f.card_max_120m"
+            if win == 30:
+                return "f.card_max_30m"
+        if ("largest" in low or "max" in low) and ("cash-out" in low or "cash out" in low) and win == 45:
+            return "f.cash_max_45m"
+        if ("largest" in low or "max" in low) and "transfer" in low and win == 60:
+            return "f.tr_max_60m"
+        if ("different" in low or "distinct" in low) and "agent" in low and win == 90:
+            return "f.agents_90m"
+        if ("different" in low or "distinct" in low) and "device" in low and win == 60:
+            return "f.devices_60m"
+        if ("different" in low or "distinct" in low) and "customer" in low and "device" in low and win == 60:
+            return "f.dev_people_60m"
+        if ("different" in low or "distinct" in low) and ("account" in low or "sender" in low or "payer" in low) and "payee" in low:
+            if win == 15:
+                return "f.senders_15m"
+            if win == 30:
+                return "f.cp_senders_30m"
+            if win == 60:
+                return "f.senders_to_cp_60m" if "including this" in low else "f.payers_60m"
+        if "bill payment" in low and "outgoing" not in low and win == 20:
+            return "f.bills_20m"
+        if ("cash-out" in low or "cash out" in low) and "outgoing" not in low:
+            if win == 10:
+                return "f.cashouts_10m"
+            if win == 60:
+                return "f.cash_count_60m"
+        if "card payment" in low and "outgoing" not in low:
+            if win == 5:
+                return "f.card_cnt_5m"
+            if win == 10:
+                return "f.card_count_10m"
+            if win == 15:
+                return "f.card_txn_15m"
+            if win == 30:
+                return "f.card_30m"
+        if "failed" in low and "login" in low and "device" in low and win == 30:
+            return "f.dev_fail_30m"
+        if "failed" in low and "login" in low:
+            if win == 25:
+                return "f.failed_25m"
+            if win in (20, 30, 45, 60):
+                return f"f.failed_logins_{win}m"
+        if ("sum" in low or "total" in low) and "outgoing" in low:
+            if win == 30 and "including this" in low:
+                return "f.out_sum_30m_inc"
+            if win in (15, 30, 60, 90):
+                return f"f.out_sum_{win}m"
+        if ("sum" in low or "total" in low) and "never paid" in low and win == 90:
+            return "f.out_new_sum_90m"
+        if ("sum" in low or "total" in low) and "customer" in low and win == 60:
+            return "f.cust_amt_60m"
+        if "10000" in low and "device" in low and win == 60:
+            return "f.dev_big_60m"
+        if "outgoing" in low:
+            if win == 60:
+                return "f.out_cnt_60m"
+            if win in (10, 15, 20, 25, 30):
+                return f"f.out_count_{win}m"
+
     phrase_map: list[tuple[str, str]] = [
+        ("latest outgoing", "f.last_out_memo"),
+        ("latest transfer memo", "f.last_memo"),
+        ("latest password reset method", "f.last_reset_method"),
+        ("new device from the latest device change", "f.new_device"),
+        ("minutes since the latest device change", "f.mins_since_device_change"),
+        ("minutes since the latest failed login", "f.mins_since_fail"),
+        ("minutes since the latest successful login", "f.mins_since_login"),
+        ("minutes since the latest outgoing", "f.mins_since_out"),
+        ("minutes since the latest password reset", "f.mins_since_reset"),
+        ("minutes since the latest sim swap", "f.mins_since_sim_swap"),
         ("whether the payee is new", "counterparty.is_new"),
         ("payee is new", "counterparty.is_new"),
         ("confirmed fraud", "counterparty.confirmed_fraud"),
@@ -541,6 +618,7 @@ def _resolve_fact_phrase(clause: str) -> str | None:
         ("account age", "event.customer.account_age_days"),
         ("last active", "event.customer.last_active_days"),
         ("reset method", "event.method"),
+        ("source country", "event.source_country"),
         ("rail", "event.rail"),
         ("event type", "event.type"),
         ("amount", "event.amount"),
