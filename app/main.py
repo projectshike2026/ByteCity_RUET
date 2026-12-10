@@ -26,6 +26,7 @@ def _json_response(body: dict, status: int = 200) -> Response:
 def create_app() -> Flask:
     app = Flask(__name__, static_folder=None)
     app.url_map.strict_slashes = False
+    app.config["MAX_CONTENT_LENGTH"] = 2 * 1024 * 1024
     manager = SessionManager()
     app.extensions["session_manager"] = manager
 
@@ -50,6 +51,18 @@ def create_app() -> Flask:
 
         status, body = manager.handle_event(payload, ts)
         return _json_response(body, status)
+
+    @app.errorhandler(404)
+    def handle_404(_exc):
+        return _json_response({"error": "NOT_FOUND"}, 404)
+
+    @app.errorhandler(405)
+    def handle_405(_exc):
+        return _json_response({"error": "METHOD_NOT_ALLOWED"}, 405)
+
+    @app.errorhandler(413)
+    def handle_413(_exc):
+        return _json_response({"error": "PAYLOAD_TOO_LARGE"}, 413)
 
     @app.errorhandler(Exception)
     def handle_unexpected(exc: Exception):
