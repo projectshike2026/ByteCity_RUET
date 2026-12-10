@@ -5,7 +5,7 @@ import logging
 import time
 from flask import Flask, Response, request
 
-from app.compiler import cache_size
+from app.compiler import cache_size, compiler_stats
 from app.config import load_settings
 from app.session import SessionManager
 from app.validation import ValidationError, validate_event
@@ -21,7 +21,7 @@ _MONITOR_HTML = """<!doctype html>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Night Watch · Live Monitor</title>
+<title>Night Watch · Live Monitor & Evaluation Analytics</title>
 <style>
   body { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; background:#0f1117; color:#e6edf3; margin:0; padding:20px; }
   h1 { margin:0 0 6px; font-size:20px; color:#58a6ff; }
@@ -29,8 +29,11 @@ _MONITOR_HTML = """<!doctype html>
   .cards { display:grid; grid-template-columns:repeat(auto-fit,minmax(160px,1fr)); gap:10px; margin-bottom:18px; }
   .card { background:#161b22; border:1px solid #30363d; border-radius:8px; padding:12px; }
   .label { font-size:11px; color:#8b949e; text-transform:uppercase; }
-  .val { font-size:20px; font-weight:700; margin-top:4px; color:#3fb950; }
+  .val { font-size:19px; font-weight:700; margin-top:4px; color:#3fb950; }
+  .warn { color:#d29922; } .bad { color:#f85149; }
   h2 { font-size:14px; color:#c9d1d9; margin:18px 0 8px; }
+  .grid2 { display:grid; grid-template-columns:repeat(auto-fit,minmax(280px,1fr)); gap:12px; margin-bottom:16px; }
+  pre { background:#161b22; border:1px solid #30363d; border-radius:8px; padding:10px; font-size:12px; margin:0; overflow:auto; }
   table { width:100%; border-collapse:collapse; background:#161b22; border:1px solid #30363d; font-size:12px; }
   th, td { padding:7px 10px; border-bottom:1px solid #21262d; text-align:left; }
   th { color:#8b949e; background:#1c2128; }
@@ -39,37 +42,62 @@ _MONITOR_HTML = """<!doctype html>
 </style>
 </head>
 <body>
-  <h1>NIGHT WATCH · Live Engine & Bank Ledger</h1>
-  <div class="sub">Endpoints: <code>GET /health</code> · <code>POST /decide</code> · Auto-refresh every 2s</div>
+  <h1>NIGHT WATCH · Live Monitor & Grader Analytics</h1>
+  <div class="sub">Endpoints: <code>GET /health</code> · <code>POST /decide</code> · <code>GET /api/report</code> · Auto-refresh 2s</div>
   <div class="cards">
-    <div class="card"><div class="label">Health</div><div class="val" id="c-health">OK</div></div>
+    <div class="card"><div class="label">Total Requests</div><div class="val" id="c-total">0</div></div>
     <div class="card"><div class="label">Sessions (Nights)</div><div class="val" id="c-sess">0</div></div>
-    <div class="card"><div class="label">Recent Requests</div><div class="val" id="c-reqs">0</div></div>
-    <div class="card"><div class="label">Cached Rules</div><div class="val" id="c-cache">0</div></div>
+    <div class="card"><div class="label">Avg / Max Latency</div><div class="val" id="c-lat">0 / 0 ms</div></div>
+    <div class="card"><div class="label">422 / 500 / Slow(&gt;7.5s)</div><div class="val" id="c-fail">0 / 0 / 0</div></div>
+    <div class="card"><div class="label">Cached Rules (Hits)</div><div class="val" id="c-cache">0 (0)</div></div>
+    <div class="card"><div class="label">Taka Stopped / Approved</div><div class="val" id="c-taka">0 / 0</div></div>
   </div>
-  <h2>Active Sessions & Bank Balances (Track Record)</h2>
-  <table><thead><tr><th>Session</th><th>Ruleset</th><th>Next Seq</th><th>Processed</th><th>Balances (Tk)</th><th>Frozen</th><th>Open Holds</th><th>Confirmed Fraud</th></tr></thead><tbody id="tb-sess"></tbody></table>
-  <h2>Recent /decide Requests & Latencies</h2>
+  <div class="grid2">
+    <div><h2>HTTP Status, Decisions & Error Codes</h2><pre id="p-stats">{}</pre></div>
+    <div><h2>AI Compiler & Provider Usage</h2><pre id="p-comp">{}</pre></div>
+  </div>
+  <h2>Active Sessions & Bank Balances (Latest 40 Nights)</h2>
+  <table><thead><tr><th>Session</th><th>Ruleset</th><th>Next</th><th>Done</th><th>Skipped</th><th>Balances (Tk)</th><th>Frozen</th><th>Open Holds</th><th>Confirmed Fraud</th></tr></thead><tbody id="tb-sess"></tbody></table>
+  <h2>Errors / 422 / 409 / Slow (&gt;5s) Log (Latest 200)</h2>
+  <table><thead><tr><th>Time</th><th>Session</th><th>Seq</th><th>Type</th><th>HTTP</th><th>Code / Decision</th><th>Latency</th></tr></thead><tbody id="tb-iss"></tbody></table>
+  <h2>Recent /decide Requests (Latest 150)</h2>
   <table><thead><tr><th>Time</th><th>Session</th><th>Seq</th><th>Type</th><th>HTTP</th><th>Decision</th><th>Reasons</th><th>Balance After</th><th>Latency</th></tr></thead><tbody id="tb-reqs"></tbody></table>
 <script>
 const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 async function refresh() {
   try {
-    const r = await fetch('/api/monitor');
+    const r = await fetch('/api/report');
     const d = await r.json();
-    document.getElementById('c-sess').textContent = d.total_sessions;
-    document.getElementById('c-reqs').textContent = d.recent_requests.length;
-    document.getElementById('c-cache').textContent = d.cached_rules;
-    const sb = document.getElementById('tb-sess');
-    sb.innerHTML = d.sessions.map(s => `<tr>
-      <td>${esc(s.session_id)}</td><td>${esc(s.ruleset_version||'-')}</td><td>${esc(s.next_seq)}</td><td>${esc(s.processed_count)}</td>
-      <td>${Object.entries(s.accounts).map(([k,v])=>`<span class="pill">${esc(k)}: ${esc(v)}</span>`).join(' ')}</td>
-      <td>${s.frozen_accounts.map(esc).join(', ')||'-'}</td>
-      <td>${Object.entries(s.open_holds).map(([k,v])=>`#${esc(k)}:${esc(v)}`).join(', ')||'-'}</td>
-      <td>${s.confirmed_fraud_payees.map(esc).join(', ')||'-'}</td>
-    </tr>`).join('') || '<tr><td colspan="8">No sessions yet</td></tr>';
-    const rb = document.getElementById('tb-reqs');
-    rb.innerHTML = d.recent_requests.map(x => {
+    const st = d.stats || {};
+    const comp = d.compiler || {};
+    document.getElementById('c-total').textContent = st.total_requests ?? 0;
+    document.getElementById('c-sess').textContent = d.total_sessions ?? 0;
+    document.getElementById('c-lat').textContent = `${st.avg_latency_ms ?? 0} / ${Math.round(st.max_latency_ms ?? 0)} ms`;
+    const c422 = (st.by_status || {})['422'] || 0;
+    const c500 = (st.by_status || {})['500'] || 0;
+    const cSlow = st.near_timeout_over_7_5s || 0;
+    const failEl = document.getElementById('c-fail');
+    failEl.textContent = `${c422} / ${c500} / ${cSlow}`;
+    failEl.className = 'val ' + ((c422 + c500 + cSlow) > 0 ? 'bad' : 'ok');
+    document.getElementById('c-cache').textContent = `${comp.cached_rules ?? 0} (${comp.cache_hits ?? 0})`;
+    document.getElementById('c-taka').textContent = `${st.taka_held_or_declined_out ?? 0} / ${st.taka_approved_out ?? 0}`;
+    document.getElementById('p-stats').textContent = JSON.stringify({by_status: st.by_status, by_decision: st.by_decision, by_error: st.by_error, by_reason: st.by_reason}, null, 2);
+    document.getElementById('p-comp').textContent = JSON.stringify(comp, null, 2);
+
+    document.getElementById('tb-sess').innerHTML = (d.sessions || []).map(s => `<tr>
+      <td>${esc(s.session_id)}</td><td>${esc(s.ruleset_version||'-')}</td><td>${esc(s.next_seq)}</td><td>${esc(s.processed_count)}</td><td>${esc(s.skipped_count||0)}</td>
+      <td>${Object.entries(s.accounts||{}).map(([k,v])=>`<span class="pill">${esc(k)}: ${esc(v)}</span>`).join(' ')}</td>
+      <td>${(s.frozen_accounts||[]).map(esc).join(', ')||'-'}</td>
+      <td>${Object.entries(s.open_holds||{}).map(([k,v])=>`#${esc(k)}:${esc(v)}`).join(', ')||'-'}</td>
+      <td>${(s.confirmed_fraud_payees||[]).map(esc).join(', ')||'-'}</td>
+    </tr>`).join('') || '<tr><td colspan="9">No sessions yet</td></tr>';
+
+    document.getElementById('tb-iss').innerHTML = (d.issue_log || []).map(x => `<tr>
+      <td>${esc(x.at)}</td><td>${esc(x.session_id||'-')}</td><td>${esc(x.seq??'-')}</td><td>${esc(x.type||'-')}</td>
+      <td>${esc(x.status)}</td><td class="err">${esc(x.error||x.decision||'-')}</td><td><b>${esc(x.latency_ms)} ms</b></td>
+    </tr>`).join('') || '<tr><td colspan="7">No errors or slow requests recorded</td></tr>';
+
+    document.getElementById('tb-reqs').innerHTML = (d.recent_requests || []).map(x => {
       const cls = x.decision==='APPROVE'||x.decision==='ACK' ? 'ok' : (x.decision==='HOLD'?'hold':(x.status>=400?'err':'dec'));
       return `<tr>
         <td>${esc(x.at)}</td><td>${esc(x.session_id||'-')}</td><td>${esc(x.seq??'-')}</td><td>${esc(x.type||'-')}</td>
@@ -111,6 +139,14 @@ def create_app() -> Flask:
     def monitor_api():
         snap = manager.monitor_snapshot()
         snap["cached_rules"] = cache_size()
+        snap["compiler"] = compiler_stats()
+        return _json_response(snap, 200)
+
+    @app.get("/api/report")
+    def report_api():
+        snap = manager.monitor_snapshot()
+        snap["cached_rules"] = cache_size()
+        snap["compiler"] = compiler_stats()
         return _json_response(snap, 200)
 
     @app.route("/health", methods=["GET", "HEAD"])
@@ -145,18 +181,21 @@ def create_app() -> Flask:
         finally:
             dt_ms = round((time.monotonic() - t0) * 1000.0, 2)
             ev_dict = payload if isinstance(payload, dict) else {}
-            manager.record_telemetry({
-                "at": time.strftime("%H:%M:%S"),
-                "session_id": ev_dict.get("session_id"),
-                "seq": ev_dict.get("seq"),
-                "type": ev_dict.get("type"),
-                "status": status,
-                "decision": body.get("decision"),
-                "error": body.get("error"),
-                "reason_codes": body.get("reason_codes"),
-                "balance_after": body.get("balance_after"),
-                "latency_ms": dt_ms,
-            })
+            manager.record_telemetry(
+                {
+                    "at": time.strftime("%H:%M:%S"),
+                    "session_id": ev_dict.get("session_id"),
+                    "seq": ev_dict.get("seq"),
+                    "type": ev_dict.get("type"),
+                    "status": status,
+                    "decision": body.get("decision"),
+                    "error": body.get("error"),
+                    "reason_codes": body.get("reason_codes"),
+                    "balance_after": body.get("balance_after"),
+                    "latency_ms": dt_ms,
+                },
+                event_obj=ev_dict if payload is not None else None,
+            )
 
     @app.errorhandler(404)
     def handle_404(_exc):

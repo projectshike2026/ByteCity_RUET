@@ -610,9 +610,15 @@ def test_messy_banglish_memos_broken_requests_and_monitor_ui(monkeypatch):
         r5 = c.post("/decide", json=ev_nfd)
         assert r5.status_code == 200 and r5.get_json()["decision"] == "HOLD"
 
-        # 9. Monitor API reflects exact live ledger track record & latencies
-        snap = c.get("/api/monitor").get_json()
+        # 9. Monitor & Report APIs reflect exact live ledger track record, stats & compiler analytics
+        snap = c.get("/api/report").get_json()
         assert snap["total_sessions"] >= 1
+        assert snap["stats"]["by_decision"]["HOLD"] == 2
+        assert snap["stats"]["by_status"]["400"] >= 6
+        assert snap["stats"]["taka_held_or_declined_out"] == 91000
+        assert snap["stats"]["taka_approved_out"] == 20000
+        assert snap["compiler"]["cached_rules"] >= 1
+        assert len(snap["issue_log"]) >= 6
         bg = next(s for s in snap["sessions"] if s["session_id"] == "S-BG")
         assert bg["accounts"]["A-1"] == 9000
         assert bg["open_holds"] == {"2": 50000, "5": 1000}

@@ -869,7 +869,11 @@ def _compile_chunk_via_llm(rules_to_compile: list[dict[str, Any]]) -> dict[str, 
         try:
             raw = _invoke_slot(slot, user_prompt, timeout_s, settings)
             parsed = _extract_json_object(raw)
-            return _map_llm_rules(parsed, rules_to_compile)
+            mapped = _map_llm_rules(parsed, rules_to_compile)
+            key_name = f"{slot[0]}:{slot[2]}"
+            with _CACHE_LOCK:
+                _COMPILE_STATS["provider_hits"][key_name] = _COMPILE_STATS["provider_hits"].get(key_name, 0) + 1
+            return mapped
         except Exception as exc:
             last_err = exc
             _mark_slot_cooldown(slot, exc)
@@ -918,6 +922,13 @@ def _map_llm_rules(parsed: dict[str, Any], expected_rules: list[dict[str, Any]])
 _CACHE_LOCK = threading.Lock()
 _TEXT_CACHE: dict[str, dict[str, Any]] = {}
 _INFLIGHT: dict[str, threading.Event] = {}
+_COMPILE_STATS: dict[str, Any] = {
+    "cache_hits": 0,
+    "llm_success": 0,
+    "deterministic_fallbacks": 0,
+    "compilation_failures": 0,
+    "provider_hits": {},
+}
 
 
 def clear_compiler_cache() -> None:
@@ -929,6 +940,18 @@ def clear_compiler_cache() -> None:
 def cache_size() -> int:
     with _CACHE_LOCK:
         return len(_TEXT_CACHE)
+
+
+def compiler_stats() -> dict[str, Any]:
+    with _CACHE_LOCK:
+        return {
+            "cached_rules": len(_TEXT_CACHE),
+            "cache_hits": _COMPILE_STATS["cache_hits"],
+            "llm_success": _COMPILE_STATS["llm_success"],
+            "deterministic_fallbacks": _COMPILE_STATS["deterministic_fallbacks"],
+            "compilation_failures": _COMPILE_STATS["compilation_failures"],
+            "provider_hits": dict(_COMPILE_STATS["provider_hits"]),
+        }
 
 
 def compile_ruleset(raw_ruleset: dict[str, Any]) -> dict[str, Any]:
@@ -948,6 +971,7 @@ def compile_ruleset(raw_ruleset: dict[str, Any]) -> dict[str, Any]:
             txt = r["text"]
             if txt in _TEXT_CACHE:
                 compiled_by_text[txt] = _TEXT_CACHE[txt]
+                _COMPILE_STATS["cache_hits"] += 1
             elif txt in _INFLIGHT:
                 wait_events.append((txt, _INFLIGHT[txt]))
             elif txt not in owned_texts:
@@ -972,6 +996,8 @@ def compile_ruleset(raw_ruleset: dict[str, Any]) -> dict[str, Any]:
             if has_llm:
                 try:
                     newly_compiled = _compile_batch_via_llm(uncached)
+                    with _CACHE_LOCK:
+                        _COMPILE_STATS["llm_success"] += len(newly_compiled)
                 except Exception as exc:
                     log.warning("LLM compilation failed, falling back to deterministic parser: %s", exc)
                     newly_compiled = {}
@@ -979,12 +1005,19 @@ def compile_ruleset(raw_ruleset: dict[str, Any]) -> dict[str, Any]:
             for r in uncached:
                 txt = r["text"]
                 if txt not in newly_compiled:
-                    det = compile_rule_deterministic(r["id"], r["priority"], txt)
+                    try:
+                        det = compile_rule_deterministic(r["id"], r["priority"], txt)
+                    except CompilationError:
+                        with _CACHE_LOCK:
+                            _COMPILE_STATS["compilation_failures"] += 1
+                        raise
                     newly_compiled[txt] = {
                         "when": det["when"],
                         "then": det["then"],
                         "stop": det["stop"],
                     }
+                    with _CACHE_LOCK:
+                        _COMPILE_STATS["deterministic_fallbacks"] += 1
 
             with _CACHE_LOCK:
                 for txt, ast in newly_compiled.items():

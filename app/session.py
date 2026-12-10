@@ -390,6 +390,21 @@ class SessionManager:
         self._lock = threading.Lock()
         self._sessions: dict[str, SessionState] = {}
         self._recent_requests: deque[dict[str, Any]] = deque(maxlen=150)
+        self._issue_log: deque[dict[str, Any]] = deque(maxlen=200)
+        self._stats: dict[str, Any] = {
+            "total_requests": 0,
+            "by_status": {},
+            "by_decision": {},
+            "by_error": {},
+            "by_reason": {},
+            "slow_over_5s": 0,
+            "near_timeout_over_7_5s": 0,
+            "max_latency_ms": 0.0,
+            "sum_latency_ms": 0.0,
+            "taka_approved_out": 0,
+            "taka_held_or_declined_out": 0,
+            "taka_credited_in": 0,
+        }
 
     def get_or_create_for_start(self, session_id: str) -> SessionState:
         with self._lock:
@@ -413,23 +428,70 @@ class SessionManager:
                 return (400, {"error": "UNKNOWN_SESSION"})
         return sess.handle_event(event, ts)
 
-    def record_telemetry(self, entry: dict[str, Any]) -> None:
+    def record_telemetry(self, entry: dict[str, Any], event_obj: dict[str, Any] | None = None) -> None:
         with self._lock:
             self._recent_requests.appendleft(entry)
+            st = self._stats
+            st["total_requests"] += 1
+            http_code = str(entry["status"])
+            st["by_status"][http_code] = st["by_status"].get(http_code, 0) + 1
+
+            dt = float(entry["latency_ms"])
+            st["sum_latency_ms"] += dt
+            if dt > st["max_latency_ms"]:
+                st["max_latency_ms"] = dt
+            if dt >= 5000.0:
+                st["slow_over_5s"] += 1
+            if dt >= 7500.0:
+                st["near_timeout_over_7_5s"] += 1
+
+            dec = entry.get("decision")
+            if dec:
+                st["by_decision"][dec] = st["by_decision"].get(dec, 0) + 1
+            err = entry.get("error")
+            if err:
+                st["by_error"][err] = st["by_error"].get(err, 0) + 1
+            for r in entry.get("reason_codes") or []:
+                st["by_reason"][r] = st["by_reason"].get(r, 0) + 1
+
+            if isinstance(event_obj, dict) and entry["status"] == 200:
+                ev_type = event_obj.get("type")
+                amt = event_obj.get("amount")
+                if isinstance(amt, int) and not isinstance(amt, bool):
+                    if ev_type in MONEY_IN_TYPES:
+                        st["taka_credited_in"] += amt
+                    elif ev_type in ("TRANSFER", "MFS_CASHOUT", "CARD_TXN", "BILL_PAY"):
+                        if dec == "APPROVE":
+                            st["taka_approved_out"] += amt
+                        elif dec in ("HOLD", "DECLINE"):
+                            st["taka_held_or_declined_out"] += amt
+
+            if entry["status"] in (422, 500) or dt >= 5000.0 or entry["status"] in (400, 409):
+                self._issue_log.appendleft(entry)
 
     def monitor_snapshot(self) -> dict[str, Any]:
         with self._lock:
             sessions = list(self._sessions.values())
             recent = list(self._recent_requests)
+            issues = list(self._issue_log)
+            st = dict(self._stats)
+            st["by_status"] = dict(st["by_status"])
+            st["by_decision"] = dict(st["by_decision"])
+            st["by_error"] = dict(st["by_error"])
+            st["by_reason"] = dict(st["by_reason"])
+
+        total_reqs = st["total_requests"]
+        st["avg_latency_ms"] = round(st["sum_latency_ms"] / total_reqs, 2) if total_reqs else 0.0
 
         session_summaries: list[dict[str, Any]] = []
-        for s in sessions[-30:]:
+        for s in sessions[-40:]:
             with s.cond:
                 session_summaries.append({
                     "session_id": s.session_id,
                     "ruleset_version": s.ruleset.get("version", ""),
                     "next_seq": s.next_seq,
                     "processed_count": len(s.completed),
+                    "skipped_count": len(s.skipped),
                     "accounts": dict(s.accounts),
                     "frozen_accounts": sorted(s.frozen_accounts),
                     "open_holds": {str(k): v["amount"] for k, v in s.open_holds.items()},
@@ -438,6 +500,8 @@ class SessionManager:
 
         return {
             "total_sessions": len(sessions),
+            "stats": st,
             "sessions": list(reversed(session_summaries)),
             "recent_requests": recent,
+            "issue_log": issues,
         }
