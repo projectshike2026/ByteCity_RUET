@@ -109,7 +109,7 @@ def main() -> None:
             "customer": cust, "account_id": "A-201", "amount": 25000, "rail": "NPSB",
             "device_id": "D-1", "geo": "Dhaka",
             "counterparty": {"account_id": "X-91", "bank": "EBL", "name": "Unknown", "first_seen": None},
-            "memo": "vai জরুুরি TK lagbe দ্রুত বিকাশ koren",
+            "memo": "vai জরুরি TK lagbe দ্রুত বিকাশ koren",
         })
 
         send("VERDICT FRAUD (refund)", {
