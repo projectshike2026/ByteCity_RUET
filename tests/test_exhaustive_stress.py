@@ -524,3 +524,80 @@ def test_http_attack_hardening_and_memo_safety():
         assert resp.get_json()["decision"] == "APPROVE"
         assert resp.get_json()["balance_after"] == 4500
 
+
+def test_messy_banglish_memos_broken_requests_and_monitor_ui():
+    """Verify messy Banglish/Bangla memos, malformed/broken requests, ledger tracking, and GET / monitor UI."""
+    app = create_app()
+    with app.test_client() as c:
+        # 1. Monitor UI & API work
+        ui = c.get("/")
+        assert ui.status_code == 200 and b"NIGHT WATCH" in ui.data
+
+        # 2. Broken / malformed / impossible requests
+        assert c.post("/decide", data="", content_type="application/json").get_json() == {"error": "MALFORMED_JSON"}
+        assert c.post("/decide", data="vanga chura {json", content_type="text/plain").get_json() == {"error": "MALFORMED_JSON"}
+        assert c.post("/decide", json={"session_id": "S-BG", "seq": "two", "type": "TRANSFER", "ts": _ts(0), "received_at": _ts(0)}).get_json() == {"error": "INVALID_FIELD"}
+
+        # 3. Start session with 80,000 Tk and a Banglish/Bangla contains_any rule
+        start = {
+            "session_id": "S-BG", "seq": 1, "type": "SESSION_START",
+            "ts": _ts(0), "received_at": _ts(0),
+            "config": {
+                "night_start": _ts(0), "night_end": _ts(3600),
+                "hold_capacity_per_hour": 2, "gap_timeout_ms": 1500,
+                "accounts": [{"account_id": "A-1", "customer_id": "C-1", "balance": 80000}],
+                "rules": {
+                    "version": "R-BG",
+                    "default": {"decision": "APPROVE", "reason": "NONE"},
+                    "rules": [{
+                        "id": "R-BANGLISH", "priority": 10, "enabled": True,
+                        "text": "If the memo contains any of these, ignoring case: \"urgent tk\", \"বিকাশ\", \"lottery\", then hold it for the analysts as social engineering scam, and keep checking the rest.",
+                    }],
+                },
+            },
+        }
+        assert c.post("/decide", json=start).status_code == 200
+
+        # 4. Withdraw 50,000 Tk with messy Banglish+Bangla memo -> HOLD (balance 80k -> 30k)
+        ev2 = _mk_transfer(2, amt=50000, memo="vai amr URGENT TK lagbe 😭 দ্রুত বিকাশ koren plz!!")
+        ev2["session_id"] = "S-BG"
+        r2 = c.post("/decide", json=ev2)
+        assert r2.status_code == 200
+        j2 = r2.get_json()
+        assert j2["decision"] == "HOLD"
+        assert j2["reason_codes"] == ["SOCIAL_ENGINEERING_SCAM"]
+        assert j2["balance_after"] == 30000
+
+        # 5. Try to withdraw another 40,000 Tk -> Step 3 INSUFFICIENT_FUNDS (only 30k left!)
+        ev3 = _mk_transfer(3, amt=40000, memo="arekbar try")
+        ev3["session_id"] = "S-BG"
+        r3 = c.post("/decide", json=ev3)
+        assert r3.status_code == 200
+        j3 = r3.get_json()
+        assert j3["decision"] == "DECLINE"
+        assert j3["reason_codes"] == ["INSUFFICIENT_FUNDS"]
+        assert j3["balance_after"] == 30000
+
+        # 6. Broken requests mid-session (amount=-50, bad rail "BKASH", bad date) -> 400 and seq=4 stays free
+        assert c.post("/decide", json=_mk_transfer(4, amt=-50) | {"session_id": "S-BG"}).get_json() == {"error": "INVALID_FIELD"}
+        assert c.post("/decide", json=_mk_transfer(4, amt=100, rail="BKASH") | {"session_id": "S-BG"}).get_json() == {"error": "INVALID_FIELD"}
+        bad_ts = _mk_transfer(4, amt=100) | {"session_id": "S-BG", "ts": "2026-02-30T10:00:00+06:00"}
+        assert c.post("/decide", json=bad_ts).get_json() == {"error": "INVALID_FIELD"}
+
+        # 7. Valid seq=4 for 20,000 Tk (out of remaining 30k) -> APPROVE (balance 30k -> 10k)
+        ev4 = _mk_transfer(4, amt=20000, memo="normal bazar khoroch")
+        ev4["session_id"] = "S-BG"
+        r4 = c.post("/decide", json=ev4)
+        assert r4.status_code == 200
+        assert r4.get_json()["decision"] == "APPROVE"
+        assert r4.get_json()["balance_after"] == 10000
+
+        # 8. Monitor API reflects exact live ledger track record & latencies
+        snap = c.get("/api/monitor").get_json()
+        assert snap["total_sessions"] >= 1
+        bg = next(s for s in snap["sessions"] if s["session_id"] == "S-BG")
+        assert bg["accounts"]["A-1"] == 10000
+        assert bg["open_holds"] == {"2": 50000}
+        assert len(snap["recent_requests"]) >= 6
+        assert all(isinstance(r["latency_ms"], (int, float)) for r in snap["recent_requests"])
+

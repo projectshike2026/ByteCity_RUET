@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections import deque
 import threading
 import time
 from dataclasses import dataclass
@@ -388,6 +389,7 @@ class SessionManager:
     def __init__(self) -> None:
         self._lock = threading.Lock()
         self._sessions: dict[str, SessionState] = {}
+        self._recent_requests: deque[dict[str, Any]] = deque(maxlen=150)
 
     def get_or_create_for_start(self, session_id: str) -> SessionState:
         with self._lock:
@@ -410,3 +412,32 @@ class SessionManager:
             if sess is None:
                 return (400, {"error": "UNKNOWN_SESSION"})
         return sess.handle_event(event, ts)
+
+    def record_telemetry(self, entry: dict[str, Any]) -> None:
+        with self._lock:
+            self._recent_requests.appendleft(entry)
+
+    def monitor_snapshot(self) -> dict[str, Any]:
+        with self._lock:
+            sessions = list(self._sessions.values())
+            recent = list(self._recent_requests)
+
+        session_summaries: list[dict[str, Any]] = []
+        for s in sessions[-30:]:
+            with s.cond:
+                session_summaries.append({
+                    "session_id": s.session_id,
+                    "ruleset_version": s.ruleset.get("version", ""),
+                    "next_seq": s.next_seq,
+                    "processed_count": len(s.completed),
+                    "accounts": dict(s.accounts),
+                    "frozen_accounts": sorted(s.frozen_accounts),
+                    "open_holds": {str(k): v["amount"] for k, v in s.open_holds.items()},
+                    "confirmed_fraud_payees": sorted(s.confirmed_fraud_payees),
+                })
+
+        return {
+            "total_sessions": len(sessions),
+            "sessions": list(reversed(session_summaries)),
+            "recent_requests": recent,
+        }

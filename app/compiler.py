@@ -912,6 +912,11 @@ def clear_compiler_cache() -> None:
         _INFLIGHT.clear()
 
 
+def cache_size() -> int:
+    with _CACHE_LOCK:
+        return len(_TEXT_CACHE)
+
+
 def compile_ruleset(raw_ruleset: dict[str, Any]) -> dict[str, Any]:
     """Compile a ruleset dict into executable form. Raises CompilationError on failure."""
     version = raw_ruleset.get("version", "")
