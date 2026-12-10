@@ -778,6 +778,7 @@ def _call_openai_compat(base_url: str, api_key: str, model: str, user_prompt: st
     body: dict[str, Any] = {
         "model": model,
         "temperature": 0,
+        "max_tokens": 2048,
         "response_format": {"type": "json_object"},
         "messages": [
             {"role": "system", "content": _SYSTEM_PROMPT},
@@ -794,7 +795,10 @@ def _call_openai_compat(base_url: str, api_key: str, model: str, user_prompt: st
     )
     resp.raise_for_status()
     data = resp.json()
-    return data["choices"][0]["message"]["content"]
+    content = data["choices"][0]["message"].get("content")
+    if not isinstance(content, str) or not content.strip():
+        raise CompilationError("Empty content from OpenAI-compat LLM")
+    return content
 
 
 def _call_gemini(api_key: str, model: str, user_prompt: str, timeout_s: float) -> str:
