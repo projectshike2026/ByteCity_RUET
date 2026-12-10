@@ -715,7 +715,13 @@ def _build_rr_slots(settings) -> tuple[list[tuple[str, str, str]], list[tuple[st
         elif provider == "gemini" and settings.gemini_keys:
             per_provider.append([("gemini", k, settings.gemini_model) for k in settings.gemini_keys])
         elif provider == "openai" and settings.openai_keys:
-            per_provider.append([("openai", k, settings.openai_model) for k in settings.openai_keys])
+            # Keep OpenAI-compat / Cloudflare Workers AI in backup tier when Groq or Gemini are present
+            # so primary Round-Robin hits the lowest-latency endpoints first, failing over cleanly on 429/503.
+            target = backup if any(p in ("groq", "gemini") for p in settings.ai_provider_order) and (settings.groq_keys or settings.gemini_keys) else None
+            if target is not None:
+                target.extend(("openai", k, settings.openai_model) for k in settings.openai_keys)
+            else:
+                per_provider.append([("openai", k, settings.openai_model) for k in settings.openai_keys])
 
     primary: list[tuple[str, str, str]] = []
     max_len = max((len(lst) for lst in per_provider), default=0)

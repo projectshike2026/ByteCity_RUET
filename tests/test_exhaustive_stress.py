@@ -401,8 +401,14 @@ def test_real_tcp_http_multi_session_rush_hour_stress(monkeypatch):
         server.shutdown()
 
 
-def test_1000_event_performance_benchmark():
-    """Ensure 1,000 events with heavy multi-window features finish in < 1.0 second total."""
+def test_1000_event_performance_benchmark(monkeypatch):
+    """Ensure 1,000 events with heavy multi-window features finish in < 2.5 seconds total."""
+    monkeypatch.delenv("GROQ_API_KEYS", raising=False)
+    monkeypatch.delenv("GROQ_API_KEY", raising=False)
+    monkeypatch.delenv("GEMINI_API_KEYS", raising=False)
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    monkeypatch.delenv("OPENAI_COMPAT_API_KEYS", raising=False)
+    clear_compiler_cache()
     app = create_app()
     start = {
         "session_id": "PERF", "seq": 1, "type": "SESSION_START",

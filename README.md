@@ -9,6 +9,7 @@ Real-time fraud rule engine API for **Mission 01 (Night Watch)**.
 - **Testing:** `pytest`
 
 ## Architecture
+- `GET /` & `GET /api/monitor`: Lightweight read-only live monitor showing per-session bank balances, holds, freezes, and request latencies.
 - `GET /health`: Dependency-free readiness probe returning `{"status": "ok"}`.
 - `POST /decide`:
   - `app/validation.py`: Strict schema, type (`bool` vs `int`), enum, and timestamp validation (`400` errors do not consume `seq`).
@@ -34,4 +35,4 @@ pytest -v
 
 ## AI Tools Used
 - **Antigravity (Google Deepmind AI coding assistant):** Used for architecture design, implementation, and test verification.
-- **LLM Rule Compiler (optional runtime via env):** Supports Groq (`llama-3.3-70b-versatile`), Google Gemini (`gemini-2.5-flash`), or OpenAI-compatible APIs for compiling natural-English rulesets into rule ASTs.
+- **LLM Rule Compiler (optional runtime via env):** Round-Robin load balancer across Groq (`openai/gpt-oss-120b` / `openai/gpt-oss-20b`), Google Gemini (`gemini-3-flash-preview`), and Cloudflare Workers AI / OpenAI-compatible endpoints (`@cf/openai/gpt-oss-120b`) for compiling natural-English rulesets into exact rule ASTs.
