@@ -467,7 +467,11 @@ def _parse_leaf_clause(clause: str) -> dict[str, Any]:
         if re.search(r"\bis\s+missing\s+or\s+null\b", low):
             return {"fact": fact, "op": "is_missing", "value": None}
         # 2. contains_any
-        m_ca = re.search(r"contains\s+any\s+of\s+these,\s*ignoring\s+case\s*:\s*(.*)$", s, re.IGNORECASE)
+        m_ca = re.search(
+            r"contains\s+any\s+of(?:\s+these)?(?:\s*,?\s*\(?ignoring\s+case\)?)?\s*:\s*(.*)$",
+            s,
+            re.IGNORECASE,
+        )
         if m_ca:
             vals = _parse_list_values(m_ca.group(1))
             return {"fact": fact, "op": "contains_any", "value": [str(v) for v in vals]}

@@ -531,8 +531,12 @@ def test_http_attack_hardening_and_memo_safety():
         assert resp.get_json()["balance_after"] == 4500
 
 
-def test_messy_banglish_memos_broken_requests_and_monitor_ui():
+def test_messy_banglish_memos_broken_requests_and_monitor_ui(monkeypatch):
     """Verify messy Banglish/Bangla memos, malformed/broken requests, ledger tracking, and GET / monitor UI."""
+    monkeypatch.delenv("GROQ_API_KEYS", raising=False)
+    monkeypatch.delenv("GEMINI_API_KEYS", raising=False)
+    monkeypatch.delenv("OPENAI_COMPAT_API_KEYS", raising=False)
+    clear_compiler_cache()
     app = create_app()
     with app.test_client() as c:
         # 1. Monitor UI & API work
@@ -557,7 +561,7 @@ def test_messy_banglish_memos_broken_requests_and_monitor_ui():
                     "default": {"decision": "APPROVE", "reason": "NONE"},
                     "rules": [{
                         "id": "R-BANGLISH", "priority": 10, "enabled": True,
-                        "text": "If the memo contains any of these, ignoring case: \"urgent tk\", \"বিকাশ\", \"lottery\", then hold it for the analysts as social engineering scam, and keep checking the rest.",
+                        "text": "If the memo contains any of these, ignoring case: \"urgent tk\", \"বিকাশ\", \"বাড়ি\", \"lottery\", then hold it for the analysts as social engineering scam, and keep checking the rest.",
                     }],
                 },
             },
@@ -598,12 +602,20 @@ def test_messy_banglish_memos_broken_requests_and_monitor_ui():
         assert r4.get_json()["decision"] == "APPROVE"
         assert r4.get_json()["balance_after"] == 10000
 
-        # 8. Monitor API reflects exact live ledger track record & latencies
+        # 8. Mixed Bangla + English rule & Unicode NFD vs NFC normalization ("বাড়ি" NFC vs NFD)
+        import unicodedata
+        nfd_memo = unicodedata.normalize("NFD", "বাড়ি BKASH টাকা লাগবে")
+        ev_nfd = _mk_transfer(5, amt=1000, memo=nfd_memo)
+        ev_nfd["session_id"] = "S-BG"
+        r5 = c.post("/decide", json=ev_nfd)
+        assert r5.status_code == 200 and r5.get_json()["decision"] == "HOLD"
+
+        # 9. Monitor API reflects exact live ledger track record & latencies
         snap = c.get("/api/monitor").get_json()
         assert snap["total_sessions"] >= 1
         bg = next(s for s in snap["sessions"] if s["session_id"] == "S-BG")
-        assert bg["accounts"]["A-1"] == 10000
-        assert bg["open_holds"] == {"2": 50000}
+        assert bg["accounts"]["A-1"] == 9000
+        assert bg["open_holds"] == {"2": 50000, "5": 1000}
         assert len(snap["recent_requests"]) >= 6
         assert all(isinstance(r["latency_ms"], (int, float)) for r in snap["recent_requests"])
 

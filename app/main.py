@@ -52,6 +52,7 @@ _MONITOR_HTML = """<!doctype html>
   <h2>Recent /decide Requests & Latencies</h2>
   <table><thead><tr><th>Time</th><th>Session</th><th>Seq</th><th>Type</th><th>HTTP</th><th>Decision</th><th>Reasons</th><th>Balance After</th><th>Latency</th></tr></thead><tbody id="tb-reqs"></tbody></table>
 <script>
+const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 async function refresh() {
   try {
     const r = await fetch('/api/monitor');
@@ -61,20 +62,20 @@ async function refresh() {
     document.getElementById('c-cache').textContent = d.cached_rules;
     const sb = document.getElementById('tb-sess');
     sb.innerHTML = d.sessions.map(s => `<tr>
-      <td>${s.session_id}</td><td>${s.ruleset_version||'-'}</td><td>${s.next_seq}</td><td>${s.processed_count}</td>
-      <td>${Object.entries(s.accounts).map(([k,v])=>`<span class="pill">${k}: ${v}</span>`).join(' ')}</td>
-      <td>${s.frozen_accounts.join(', ')||'-'}</td>
-      <td>${Object.entries(s.open_holds).map(([k,v])=>`#${k}:${v}`).join(', ')||'-'}</td>
-      <td>${s.confirmed_fraud_payees.join(', ')||'-'}</td>
+      <td>${esc(s.session_id)}</td><td>${esc(s.ruleset_version||'-')}</td><td>${esc(s.next_seq)}</td><td>${esc(s.processed_count)}</td>
+      <td>${Object.entries(s.accounts).map(([k,v])=>`<span class="pill">${esc(k)}: ${esc(v)}</span>`).join(' ')}</td>
+      <td>${s.frozen_accounts.map(esc).join(', ')||'-'}</td>
+      <td>${Object.entries(s.open_holds).map(([k,v])=>`#${esc(k)}:${esc(v)}`).join(', ')||'-'}</td>
+      <td>${s.confirmed_fraud_payees.map(esc).join(', ')||'-'}</td>
     </tr>`).join('') || '<tr><td colspan="8">No sessions yet</td></tr>';
     const rb = document.getElementById('tb-reqs');
     rb.innerHTML = d.recent_requests.map(x => {
       const cls = x.decision==='APPROVE'||x.decision==='ACK' ? 'ok' : (x.decision==='HOLD'?'hold':(x.status>=400?'err':'dec'));
       return `<tr>
-        <td>${x.at}</td><td>${x.session_id||'-'}</td><td>${x.seq??'-'}</td><td>${x.type||'-'}</td>
-        <td>${x.status}</td><td class="${cls}">${x.decision||x.error||'-'}</td>
-        <td>${(x.reason_codes||[]).join(', ')||'-'}</td><td>${x.balance_after??'-'}</td>
-        <td><b>${x.latency_ms} ms</b></td>
+        <td>${esc(x.at)}</td><td>${esc(x.session_id||'-')}</td><td>${esc(x.seq??'-')}</td><td>${esc(x.type||'-')}</td>
+        <td>${esc(x.status)}</td><td class="${cls}">${esc(x.decision||x.error||'-')}</td>
+        <td>${(x.reason_codes||[]).map(esc).join(', ')||'-'}</td><td>${esc(x.balance_after??'-')}</td>
+        <td><b>${esc(x.latency_ms)} ms</b></td>
       </tr>`;
     }).join('') || '<tr><td colspan="9">No requests yet</td></tr>';
   } catch (e) {}
